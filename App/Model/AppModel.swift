@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import RodiniaKit
@@ -162,6 +163,14 @@ final class AppModel {
             var lookedUpIP = false
             while !Task.isCancelled {
                 guard let self else { return }
+                // Throughput is only drawn in a window. With none on screen, skip the
+                // read so SwiftUI isn't re-rendering an invisible view every second.
+                let onScreen = NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+                if !onScreen, case .connected = self.vpn.phase {
+                    previous = nil
+                    try? await Task.sleep(for: .seconds(2), tolerance: .milliseconds(500))
+                    continue
+                }
                 if case .connected = self.vpn.phase, let now = Traffic.tunnelCounters() {
                     let instant = ContinuousClock.now
                     if let (last, then) = previous {
@@ -183,7 +192,9 @@ final class AppModel {
                     if self.throughput != Throughput() { self.throughput = Throughput() }
                     if self.exitIP != nil { self.exitIP = nil }
                 }
-                try? await Task.sleep(for: .seconds(1))
+                // Nothing to measure while disconnected: check back less often.
+                let connected = if case .connected = self.vpn.phase { true } else { false }
+                try? await Task.sleep(for: .seconds(connected ? 1 : 3), tolerance: .milliseconds(250))
             }
         }
     }

@@ -27,11 +27,18 @@ struct PlatesView: View, Animatable {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
         // Nothing moves once the plates are fused and still, so stop redrawing.
-        let still = reduceMotion || (assembly > 0.995 && !breathing)
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: still)) { timeline in
+        // The idle drift is slow and decorative: freeze it when the window isn't key,
+        // and draw it at 15 fps, which reads the same at that speed. Only the
+        // connecting breath needs a full frame rate. The Canvas has a blurred shadow,
+        // so every frame is real CPU work.
+        let fused = assembly > 0.995 && !breathing
+        let still = reduceMotion || fused || (!breathing && activeState == .inactive)
+        let interval: Double = breathing ? 1 / 60 : 1 / 15
+        TimelineView(.animation(minimumInterval: interval, paused: still)) { timeline in
             let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, size in
                 draw(in: &context, size: size, time: t)

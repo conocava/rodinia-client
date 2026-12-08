@@ -7,6 +7,7 @@ package rodiniacore
 import (
 	"errors"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -33,9 +34,18 @@ func Start(configJSON string, tunFd int) error {
 		instance = nil
 	}
 
-	// A packet tunnel extension is killed above ~50 MB. Keep the Go heap well below it.
-	debug.SetGCPercent(20)
-	debug.SetMemoryLimit(32 << 20)
+	// An iOS packet tunnel extension is killed above ~50 MB, so there the Go heap
+	// has to stay well below it. A macOS system extension has no such limit, and
+	// Xray's live heap there sits above 32 MB with a few hundred connections open:
+	// under that cap the GC ran back to back and burned one to two cores. On
+	// macOS keep Go's defaults, with a generous soft limit as a backstop.
+	if runtime.GOOS == "ios" {
+		debug.SetGCPercent(20)
+		debug.SetMemoryLimit(32 << 20)
+	} else {
+		debug.SetGCPercent(100)
+		debug.SetMemoryLimit(512 << 20)
+	}
 
 	if err := os.Setenv("xray.tun.fd", strconv.Itoa(tunFd)); err != nil {
 		return err

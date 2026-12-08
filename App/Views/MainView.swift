@@ -132,8 +132,8 @@ private struct StatusBlock: View {
                         Text(server.map(\.label) ?? "")
                         Text(Format.elapsed(since: since, now: context.date))
                             .font(Typeface.figures)
-                            .contentTransition(.numericText(countsDown: false))
-                            .animation(.snappy, value: context.date)
+                            // No animation: a numericText roll every second kept the
+                            // window rendering at full frame rate about half the time.
                     }
                 }
                 ThroughputLine(throughput: model.throughput)
@@ -170,8 +170,6 @@ private struct ThroughputLine: View {
         .labelStyle(CompactLabel())
         .font(Typeface.figures)
         .foregroundStyle(Palette.inkSoft)
-        .contentTransition(.numericText())
-        .animation(.smooth(duration: 0.4), value: throughput)
         .accessibilityElement(children: .combine)
     }
 }

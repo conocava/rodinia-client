@@ -13,6 +13,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     // Completion-handler overrides: the async ones can't be overridden under Swift 6
     // because NetworkExtension's option dictionary isn't Sendable.
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        // A reconnect can land in this process just after a stop: keep it alive.
+        Lifetime.cancelExit()
         let done = Handoff(completionHandler)
         Task {
             do {
@@ -27,8 +29,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         log.info("stopping tunnel, reason \(reason.rawValue)")
-        Core.stop()
-        completionHandler()
+        let done = Handoff(completionHandler)
+        let finished = Once()
+        let finish: @Sendable () -> Void = { [log] in
+            guard finished.claim() else { return }
+            done.value()
+            // The system extension is a long-lived process and macOS keeps it running
+            // between connections. Xray's Close doesn't hand back everything it
+            // started (goroutines, gVisor state, heap), and the Go runtime can't be
+            // unloaded. Disconnected, the process went on burning CPU. Exit once the
+            // stop has been reported; NetworkExtension launches a fresh process on
+            // the next connect.
+            log.info("tunnel stopped, exiting the extension process")
+            Lifetime.scheduleExit()
+        }
+        // Xray's Close can block on a stuck connection. Report the stop either way.
+        DispatchQueue.global(qos: .userInitiated).async {
+            Core.stop()
+            finish()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: finish)
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
@@ -101,6 +121,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             }
         }
         return nil
+    }
+}
+
+/// Ends the extension process shortly after a stop, unless a new tunnel starts first.
+/// Process-wide, because each connection gets its own provider object.
+enum Lifetime {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pending: DispatchWorkItem?
+
+    /// The grace period lets NetworkExtension take the stop completion before the
+    /// process goes, and lets a quick reconnect (switching servers) cancel the exit.
+    static func scheduleExit(after delay: TimeInterval = 2) {
+        let item = DispatchWorkItem { exit(0) }
+        lock.lock()
+        pending?.cancel()
+        pending = item
+        lock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    static func cancelExit() {
+        lock.lock()
+        pending?.cancel()
+        pending = nil
+        lock.unlock()
+    }
+}
+
+/// True for the first caller of `claim()` only.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }
 
